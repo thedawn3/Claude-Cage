@@ -1506,6 +1506,14 @@ function App() {
   useEffect(() => {
     if (status?.workspace) setSelectedProject(status.workspace);
   }, [status?.workspace]);
+  // 必须在条件 return 之前无条件注册 resize Hook，避免首屏加载前后 Hook 数量不一致触发 React #310
+  useEffect(() => {
+    const onResize = () => {
+      setSidebarWidth((current) => clampSidebarWidth(current, window.innerWidth));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const finishDialog = async (value) => {
     if (!dialog || dialog.pending) return;
     if (value === true && dialog.submit) {
@@ -1681,13 +1689,6 @@ function App() {
       </>
     );
   const currentSidebarMax = maxSidebarWidth(typeof window !== "undefined" ? window.innerWidth : 0);
-  useEffect(() => {
-    const onResize = () => {
-      setSidebarWidth((current) => clampSidebarWidth(current, window.innerWidth));
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
   const startSidebarResize = (event) => {
     if (event.button !== 0) return;
     event.preventDefault();
