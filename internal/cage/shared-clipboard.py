@@ -394,6 +394,9 @@ def clipboard_worker(name, connection, authority=None):
         os.environ['XAUTHORITY'] = authority
     elif name == ':78':
         os.environ['XAUTHORITY'] = '/run/cage-desktop/Xauthority'
+    elif name == ':79':
+        # Linux 完整桌面（XFCE4）使用独立的运行时 Xauthority 凭据文件
+        os.environ['XAUTHORITY'] = '/run/cage-linux-desktop/Xauthority'
     else:
         os.environ.pop('XAUTHORITY', None)
     import gi
@@ -616,7 +619,7 @@ def bridge_wait_timeout(worker_count, total_displays, cleanup_ready, cache_retry
     return timeout
 
 
-def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, stdout=None,
+def bridge(displays=((':77', 'cage-browser'), (':78', 'cage'), (':79', 'cage')), stdin_fd=None, stdout=None,
            registry=None, spawn_worker=None, display_exists=None, materialize=materialize_guest_files,
            authorities=None, namespace_fds=()):
     # GTK's providers use a default display. Keep one small worker per X11

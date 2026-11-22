@@ -397,5 +397,44 @@ class BridgeEventLoopTests(unittest.TestCase):
                 stdout_reader.close()
 
 
+class LinuxDesktopClipboardTests(unittest.TestCase):
+    def test_bridge_default_displays_include_linux_desktop_79(self):
+        import inspect
+        displays = inspect.signature(clipboard.bridge).parameters['displays'].default
+        self.assertIn((':79', 'cage'), displays)
+
+    def test_clipboard_worker_sets_xauthority_for_linux_desktop_79(self):
+        import sys
+        import types
+        # 构造最小桩模块验证 XAUTHORITY 在导入 GTK 并初始化前被设置为 :79 的路径
+        fake_gi = types.ModuleType('gi')
+        fake_gi.require_version = lambda *_args: None
+        fake_repo = types.ModuleType('gi.repository')
+        fake_gdk = types.ModuleType('gi.repository.Gdk')
+        fake_gdk.Display = type('FakeDisplay', (), {'get_default': staticmethod(lambda: None)})
+        fake_gtk = types.ModuleType('gi.repository.Gtk')
+        fake_gtk.init_check = lambda _args: False
+        fake_gdkpixbuf = types.ModuleType('gi.repository.GdkPixbuf')
+        fake_glib = types.ModuleType('gi.repository.GLib')
+        fake_repo.Gdk = fake_gdk
+        fake_repo.Gtk = fake_gtk
+        fake_repo.GdkPixbuf = fake_gdkpixbuf
+        fake_repo.GLib = fake_glib
+        fake_gi.repository = fake_repo
+
+        with patch.dict(sys.modules, {
+            'gi': fake_gi,
+            'gi.repository': fake_repo,
+            'gi.repository.Gdk': fake_gdk,
+            'gi.repository.Gtk': fake_gtk,
+            'gi.repository.GdkPixbuf': fake_gdkpixbuf,
+            'gi.repository.GLib': fake_glib,
+        }), patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('XAUTHORITY', None)
+            clipboard.clipboard_worker(':79', None)
+            self.assertEqual(os.environ.get('DISPLAY'), ':79')
+            self.assertEqual(os.environ.get('XAUTHORITY'), '/run/cage-linux-desktop/Xauthority')
+
+
 if __name__ == '__main__':
     unittest.main()
