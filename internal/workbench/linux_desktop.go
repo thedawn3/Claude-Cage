@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"path"
 	"regexp"
 	"strings"
@@ -172,6 +174,34 @@ func (s *Server) runLinuxDesktopCommand(label string, timeout time.Duration, arg
 	return nil
 }
 
+// buildStartLinuxDesktopCmd 构造通过标准输入传递解锁密钥并启动 Linux 桌面的 SSH 命令。
+func (s *Server) buildStartLinuxDesktopCmd(ctx context.Context, key []byte) *exec.Cmd {
+	command := "exec /bin/bash -c " + shellescape.Quote(linuxDesktopScript+"\nlinux_desktop_main \"$@\"\n") + " -- start"
+	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
+	cmd.Stdin = bytes.NewReader(key)
+	cmd.Stdout, cmd.Stderr = s.jobs.execution(), s.jobs.execution()
+	return cmd
+}
+
+// startLinuxDesktop 获取当前已解锁账号的桌面密钥，并通过标准输入传递给客机启动脚本自动解锁密钥环。
+func (s *Server) startLinuxDesktop() error {
+	if s.account == nil {
+		return errors.New("请先登录 Cage，再启动 Linux 桌面")
+	}
+	key, err := s.account.desktopKey()
+	if err != nil {
+		return err
+	}
+	defer clear(key)
+	ctx, cancel := context.WithTimeout(s.operationContext(), 60*time.Second)
+	defer cancel()
+	cmd := s.buildStartLinuxDesktopCmd(ctx, key)
+	if err := cmd.Run(); err != nil {
+		return executionFailure("启动 Linux 桌面", errors.Join(ctx.Err(), err), s.jobs.snapshot().Log)
+	}
+	return nil
+}
+
 func (s *Server) linuxDesktopStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.vmRunning() {
 		http.Error(w, "请先启动 Cage 环境", 409)
@@ -214,7 +244,7 @@ func (s *Server) linuxDesktopAction(w http.ResponseWriter, r *http.Request) {
 			return s.runLinuxDesktopWithMonitor(linuxDesktopCommand("install"))
 		case "start":
 			s.setMessage("正在启动 Linux 桌面…")
-			return s.runLinuxDesktopCommand("启动 Linux 桌面", 45*time.Second, "start")
+			return s.startLinuxDesktop()
 		default:
 			s.setMessage("正在关闭 Linux 桌面…")
 			return s.runLinuxDesktopCommand("关闭 Linux 桌面", 30*time.Second, "stop")

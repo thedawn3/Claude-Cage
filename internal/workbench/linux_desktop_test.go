@@ -1,7 +1,10 @@
 package workbench
 
 import (
+	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -99,5 +102,79 @@ func TestLinuxDesktopResizeScriptAndValidators(t *testing.T) {
 	}
 	if validInstallSource("http://example.com/a.deb") || validInstallSource("/tmp/../etc/a.deb") || validInstallSource("relative.deb") {
 		t.Fatal("validInstallSource accepted unsafe input")
+	}
+}
+
+func TestLinuxDesktopStartRequiresUnlockedAccount(t *testing.T) {
+	s := testServer(t)
+	s.account.lock()
+
+	err := s.startLinuxDesktop()
+	if err == nil || !strings.Contains(err.Error(), "请先登录 Cage") {
+		t.Fatalf("locked account startLinuxDesktop() = %v, want login error without SSH", err)
+	}
+
+	s.account = nil
+	err = s.startLinuxDesktop()
+	if err == nil || !strings.Contains(err.Error(), "请先登录 Cage") {
+		t.Fatalf("nil account startLinuxDesktop() = %v, want login error without SSH", err)
+	}
+}
+
+func TestLinuxDesktopScriptKeyringAndSafety(t *testing.T) {
+	required := []string{
+		"gnome-keyring",
+		"libglib2.0-bin",
+		`mkfifo -m 0600 "$XDG_RUNTIME_DIR/unlock"`,
+		`gnome-keyring-daemon --unlock --components=secrets < "$XDG_RUNTIME_DIR/unlock"`,
+		"dbus-update-activation-environment DISPLAY XAUTHORITY HOME XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_SESSION_TYPE",
+		"/org/freedesktop/secrets/aliases/login",
+		"/org/freedesktop/secrets/aliases/default",
+		"org.freedesktop.Secret.Collection Locked",
+		`touch "$XDG_RUNTIME_DIR/keyring-ready"`,
+		"无法解锁客机密钥环，已有密钥数据未修改。",
+		`timeout 5 sh -c 'cat >"$1/unlock"' sh /run/cage-linux-desktop`,
+		`env["XDG_CURRENT_DESKTOP"] = "XFCE"`,
+		`env["XDG_SESSION_TYPE"] = "x11"`,
+	}
+	for _, snippet := range required {
+		if !strings.Contains(linuxDesktopScript, snippet) {
+			t.Fatalf("linuxDesktopScript missing expected snippet %q", snippet)
+		}
+	}
+	if strings.Contains(linuxDesktopScript, "rm -rf") {
+		t.Fatal("linuxDesktopScript must not contain rm -rf")
+	}
+}
+
+func TestLinuxDesktopStartCommandPassesKeyViaStdin(t *testing.T) {
+	s := testServer(t)
+	key := []byte("stub-desktop-keyring-unlock-secret")
+	cmd := s.buildStartLinuxDesktopCmd(context.Background(), key)
+
+	for _, arg := range cmd.Args {
+		if strings.Contains(arg, string(key)) {
+			t.Fatalf("secret key leaked into cmd.Args: %q", arg)
+		}
+	}
+	for _, env := range cmd.Env {
+		if strings.Contains(env, string(key)) {
+			t.Fatalf("secret key leaked into cmd.Env: %q", env)
+		}
+	}
+	remoteCmd := cmd.Args[len(cmd.Args)-1]
+	if !strings.HasPrefix(remoteCmd, "exec /bin/bash -c ") || !strings.HasSuffix(remoteCmd, " -- start") {
+		t.Fatalf("unexpected remote start command: %q", remoteCmd)
+	}
+	if !strings.Contains(remoteCmd, `linux_desktop_main "$@"`) {
+		t.Fatalf("remote start command missing linux_desktop_main dispatch: %q", remoteCmd)
+	}
+
+	stdinBytes, err := io.ReadAll(cmd.Stdin)
+	if err != nil {
+		t.Fatalf("read cmd.Stdin: %v", err)
+	}
+	if !bytes.Equal(stdinBytes, key) {
+		t.Fatalf("cmd.Stdin = %q, want %q", stdinBytes, key)
 	}
 }

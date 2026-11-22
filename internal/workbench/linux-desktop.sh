@@ -50,7 +50,7 @@ PY
 
 cage_linux_desktop_install() {
   cage_linux_apt_update
-  # 核心必装包：完整 XFCE4 桌面、终端、文件管理器、D-Bus、VNC 会话工具与桌面条目索引
+  # 核心必装包：完整 XFCE4 桌面、终端、文件管理器、D-Bus、VNC 会话工具、桌面条目索引与密钥环工具
   local core_pkgs=(
     xfce4
     xfce4-terminal
@@ -64,6 +64,8 @@ cage_linux_desktop_install() {
     adwaita-icon-theme
     tigervnc-standalone-server
     tigervnc-tools
+    gnome-keyring
+    libglib2.0-bin
   )
   # 增强扩展包：剪贴板守护、图形包管理器、AppImage FUSE 运行时、Flatpak、认证弹窗代理
   local extra_candidates=(
@@ -97,7 +99,11 @@ cage_linux_desktop_start() {
     return 1
   fi
   if systemctl is-active --quiet cage-linux-desktop.service; then
-    return 0
+    if ! command -v gnome-keyring-daemon >/dev/null 2>&1 || [[ -f /run/cage-linux-desktop/keyring-ready ]]; then
+      return 0
+    fi
+    # 旧版或未完成密钥环解锁的运行中会话需先停止，避免后续 systemd-run 单元名冲突
+    sudo systemctl stop cage-linux-desktop.service 2>/dev/null || true
   fi
   sudo systemctl reset-failed cage-linux-desktop.service 2>/dev/null || true
 
@@ -142,7 +148,7 @@ chmod 0600 "$XDG_RUNTIME_DIR/password"
 tigervncpasswd -f < "$XDG_RUNTIME_DIR/password" > "$XDG_RUNTIME_DIR/vnc-password"
 chmod 0600 "$XDG_RUNTIME_DIR/vnc-password"
 
-rm -f "$XDG_RUNTIME_DIR/vnc.sock" "$XDG_RUNTIME_DIR/dbus-address"
+rm -f "$XDG_RUNTIME_DIR/vnc.sock" "$XDG_RUNTIME_DIR/dbus-address" "$XDG_RUNTIME_DIR/unlock" "$XDG_RUNTIME_DIR/keyring-ready"
 touch "$XAUTHORITY"
 cookie="$(mcookie)"
 xauth -f "$XAUTHORITY" add "$DISPLAY" . "$cookie"
@@ -161,6 +167,7 @@ Xtigervnc "$DISPLAY" \
 vnc_pid=$!
 
 cleanup() {
+  rm -f "$XDG_RUNTIME_DIR/unlock" 2>/dev/null || true
   kill -TERM "$vnc_pid" 2>/dev/null || true
 }
 trap cleanup EXIT TERM INT
@@ -182,15 +189,66 @@ xset s off -dpms >/dev/null 2>&1 || true
 printf '1\n' > "$XDG_RUNTIME_DIR/display-scale"
 
 if command -v dbus-run-session >/dev/null 2>&1; then
-  exec dbus-run-session -- /bin/sh -c '
+  exec dbus-run-session -- /bin/bash -ec '
+    set -euo pipefail
+    umask 077
+    cleanup_unlock() {
+      rm -f "$XDG_RUNTIME_DIR/unlock" 2>/dev/null || true
+    }
+    trap cleanup_unlock EXIT TERM INT
     printf "%s\n" "${DBUS_SESSION_BUS_ADDRESS:-}" > "$XDG_RUNTIME_DIR/dbus-address"
     chmod 0600 "$XDG_RUNTIME_DIR/dbus-address" 2>/dev/null || true
+    if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+      dbus-update-activation-environment DISPLAY XAUTHORITY HOME XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+    fi
+    if command -v gnome-keyring-daemon >/dev/null 2>&1; then
+      rm -f "$XDG_RUNTIME_DIR/unlock" "$XDG_RUNTIME_DIR/keyring-ready"
+      mkfifo -m 0600 "$XDG_RUNTIME_DIR/unlock"
+      unlock_rc=0
+      gnome-keyring-daemon --unlock --components=secrets < "$XDG_RUNTIME_DIR/unlock" >/dev/null || unlock_rc=$?
+      rm -f "$XDG_RUNTIME_DIR/unlock"
+      if [[ "$unlock_rc" -ne 0 ]]; then
+        echo "无法解锁客机密钥环，已有密钥数据未修改。" >&2
+        exit "$unlock_rc"
+      fi
+      keyring_unlocked() {
+        gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets/aliases/login --method org.freedesktop.DBus.Properties.Get org.freedesktop.Secret.Collection Locked 2>/dev/null | grep -q false &&
+        gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets/aliases/default --method org.freedesktop.DBus.Properties.Get org.freedesktop.Secret.Collection Locked 2>/dev/null | grep -q false
+      }
+      for _ in $(seq 1 60); do
+        if keyring_unlocked; then
+          break
+        fi
+        sleep 0.1
+      done
+      if ! keyring_unlocked; then
+        # 解锁失败时绝不删除或重置已有 login.keyring，直接以非零状态退出
+        echo "无法解锁客机密钥环，已有密钥数据未修改。" >&2
+        exit 1
+      fi
+      touch "$XDG_RUNTIME_DIR/keyring-ready"
+    fi
+    trap - EXIT TERM INT
     exec startxfce4
   '
+fi
+if command -v gnome-keyring-daemon >/dev/null 2>&1; then
+  echo "缺少 dbus-run-session，无法初始化桌面密钥环会话。" >&2
+  exit 1
 fi
 exec startxfce4
 SESSION
   chmod 0700 "$session_script"
+
+  cage_linux_desktop_start_ok=0
+  cleanup_linux_desktop_start() {
+    if [[ "${cage_linux_desktop_start_ok:-0}" -ne 1 ]]; then
+      sudo systemctl stop cage-linux-desktop.service 2>/dev/null || true
+      sudo systemctl reset-failed cage-linux-desktop.service 2>/dev/null || true
+    fi
+  }
+  trap cleanup_linux_desktop_start EXIT
+  trap 'cleanup_linux_desktop_start; trap - EXIT RETURN' RETURN
 
   sudo systemd-run \
     --quiet \
@@ -203,18 +261,49 @@ SESSION
     --setenv=HOME="$home_dir" \
     /bin/bash "$session_script"
 
-  local ok=0
+  local has_keyring=0
+  if command -v gnome-keyring-daemon >/dev/null 2>&1; then
+    has_keyring=1
+    local fifo_ready=0
+    for _ in $(seq 1 160); do
+      if [[ -p /run/cage-linux-desktop/unlock ]]; then
+        fifo_ready=1
+        break
+      fi
+      if systemctl is-failed --quiet cage-linux-desktop.service; then
+        break
+      fi
+      sleep 0.1
+    done
+    if [[ "$fifo_ready" -ne 1 ]]; then
+      echo "Linux 桌面密钥环解锁通道未就绪，最近日志：" >&2
+      sudo journalctl -u cage-linux-desktop.service -n 40 --no-pager >&2 || true
+      return 1
+    fi
+    # 由子 shell 打开 FIFO，使 timeout 同时覆盖 open 与 write 阶段，避免密钥落盘或进入 argv
+    # shellcheck disable=SC2016
+    if ! timeout 5 sh -c 'cat >"$1/unlock"' sh /run/cage-linux-desktop; then
+      echo "无法向客机密钥环传入解锁密钥，最近日志：" >&2
+      sudo journalctl -u cage-linux-desktop.service -n 40 --no-pager >&2 || true
+      return 1
+    fi
+  fi
+
   for _ in $(seq 1 200); do
     if systemctl is-active --quiet cage-linux-desktop.service && \
        [[ -S /run/cage-linux-desktop/vnc.sock ]] && \
-       [[ -s /run/cage-linux-desktop/password ]]; then
-      ok=1
+       [[ -s /run/cage-linux-desktop/password ]] && \
+       [[ "$has_keyring" -eq 0 || -f /run/cage-linux-desktop/keyring-ready ]]; then
+      cage_linux_desktop_start_ok=1
+      break
+    fi
+    if systemctl is-failed --quiet cage-linux-desktop.service; then
       break
     fi
     sleep 0.1
   done
-  if [[ "$ok" -ne 1 ]]; then
-    echo "Linux 桌面启动超时，最近日志：" >&2
+  if [[ "$cage_linux_desktop_start_ok" -ne 1 ]]; then
+    echo "Linux 桌面启动超时或密钥环解锁失败，最近日志：" >&2
     sudo journalctl -u cage-linux-desktop.service -n 40 --no-pager >&2 || true
     return 1
   fi
@@ -356,10 +445,11 @@ cage_linux_desktop_install_app() {
       ;;
     deb)
       local source="${1:?missing deb source}"
-      local stage deb_file
-      stage="$(mktemp -d)"
-      trap 'rm -rf -- "$stage"' RETURN
-      deb_file="$stage/package.deb"
+      local deb_file
+      cage_deb_stage="$(mktemp -d)"
+      trap 'rm -f -- "${cage_deb_stage:-}/package.deb" && rmdir -- "${cage_deb_stage:-}" 2>/dev/null || true; trap - EXIT RETURN' RETURN
+      trap 'rm -f -- "${cage_deb_stage:-}/package.deb" && rmdir -- "${cage_deb_stage:-}" 2>/dev/null || true' EXIT
+      deb_file="$cage_deb_stage/package.deb"
       cage_linux_fetch_or_path "$source" "$deb_file"
       chmod 0644 "$deb_file"
       cage_linux_apt_update
@@ -454,6 +544,8 @@ env["HOME"] = home_dir
 env["DISPLAY"] = ":79"
 env["XAUTHORITY"] = "/run/cage-linux-desktop/Xauthority"
 env["XDG_RUNTIME_DIR"] = "/run/cage-linux-desktop"
+env["XDG_CURRENT_DESKTOP"] = "XFCE"
+env["XDG_SESSION_TYPE"] = "x11"
 if dbus_addr:
     env["DBUS_SESSION_BUS_ADDRESS"] = dbus_addr
 
