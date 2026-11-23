@@ -435,6 +435,38 @@ class LinuxDesktopClipboardTests(unittest.TestCase):
             self.assertEqual(os.environ.get('DISPLAY'), ':79')
             self.assertEqual(os.environ.get('XAUTHORITY'), '/run/cage-linux-desktop/Xauthority')
 
+    def test_linux_desktop_instance_bridge_and_namespace_selection(self):
+        instance = 'e' * 24
+        with self.assertRaises(ValueError):
+            clipboard.valid_unit_prefix('other')
+        with self.assertRaises(ValueError):
+            clipboard.desktop_display('../bad', prefix='linux-desktop')
+        with tempfile.TemporaryDirectory() as base:
+            root = Path(base) / ('linux-desktop-' + instance)
+            root.mkdir()
+            (root / 'display').write_text('81\n')
+            (root / 'Xauthority').write_bytes(b'test')
+            self.assertEqual(
+                clipboard.desktop_display(instance, Path(base), prefix='linux-desktop'),
+                (':81', str(root / 'Xauthority')),
+            )
+        with patch.object(clipboard.subprocess, 'run') as run_cmd:
+            run_cmd.return_value.stdout = '789\n'
+            self.assertEqual(clipboard.desktop_pid(instance, prefix='linux-desktop'), 789)
+            self.assertEqual(run_cmd.call_args.args[0][2], 'linux-desktop-' + instance + '.service')
+        with patch.object(clipboard, 'desktop_display', return_value=(':81', '/run/linux-desktop-' + instance + '/Xauthority')) as disp, \
+             patch.object(clipboard, 'enter_desktop_mount_namespace', return_value=789) as enter_mnt, \
+             patch.object(clipboard.os, 'open', return_value=19) as open_ns, \
+             patch.object(clipboard.os, 'close') as close, \
+             patch.object(clipboard, 'bridge') as bridge:
+            clipboard.main(['--linux-desktop', instance])
+            disp.assert_called_once_with(instance, prefix='linux-desktop')
+            enter_mnt.assert_called_once_with(instance, prefix='linux-desktop')
+            open_ns.assert_called_once_with('/proc/789/ns/net', clipboard.os.O_RDONLY)
+            self.assertEqual(bridge.call_args.kwargs['displays'], ((':81', 'cage'),))
+            self.assertEqual(bridge.call_args.kwargs['authorities'], {':81': '/run/linux-desktop-' + instance + '/Xauthority'})
+            close.assert_called_once_with(19)
+
 
 if __name__ == '__main__':
     unittest.main()

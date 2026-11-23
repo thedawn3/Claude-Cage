@@ -58,7 +58,9 @@ type Server struct {
 	clipboardCancel                                  context.CancelFunc
 	clipboardDone                                    chan struct{}
 	clipboardDesktop                                 string
+	clipboardDesktopPrefix                           string
 	clipboardGuestSession                            string
+	linuxDesktopsMu                                  sync.Mutex
 	phones                                           mobilePairing
 	instanceID                                       string
 	clientOnly                                       bool
@@ -530,6 +532,17 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/claude-desktop/resize", s.claudeDesktopResize)
 	mux.HandleFunc("POST /api/claude-desktop/{action}", s.claudeDesktopAction)
 	mux.HandleFunc("GET /api/linux-desktop", s.linuxDesktopStatus)
+	mux.HandleFunc("GET /api/linux-desktop/instances", s.linuxDesktopInstancesList)
+	mux.HandleFunc("POST /api/linux-desktop/instances", s.linuxDesktopInstancesCreate)
+	mux.HandleFunc("PATCH /api/linux-desktop/instances/{id}", s.linuxDesktopInstanceUpdate)
+	mux.HandleFunc("DELETE /api/linux-desktop/instances/{id}", s.linuxDesktopInstanceDelete)
+	mux.HandleFunc("GET /api/linux-desktop/instances/{id}/vnc-credentials", s.linuxDesktopInstanceCredentials)
+	mux.HandleFunc("GET /api/linux-desktop/instances/{id}/vnc", s.linuxDesktopInstanceVNC)
+	mux.HandleFunc("GET /api/linux-desktop/instances/{id}/clipboard", s.linuxDesktopInstanceClipboard)
+	mux.HandleFunc("POST /api/linux-desktop/instances/{id}/resize", s.linuxDesktopInstanceResize)
+	mux.HandleFunc("GET /api/linux-desktop/instances/{id}/apps", s.linuxDesktopInstanceApps)
+	mux.HandleFunc("POST /api/linux-desktop/instances/{id}/apps/launch", s.linuxDesktopInstanceLaunchApp)
+	mux.HandleFunc("POST /api/linux-desktop/instances/{id}/{action}", s.linuxDesktopInstanceAction)
 	mux.HandleFunc("GET /api/linux-desktop/vnc-credentials", s.linuxDesktopCredentials)
 	mux.HandleFunc("GET /api/linux-desktop/vnc", s.linuxDesktopVNC)
 	mux.HandleFunc("POST /api/linux-desktop/resize", s.linuxDesktopResize)

@@ -121,6 +121,7 @@ function App() {
   const [tailnetLogin, setTailnetLogin] = useState(null);
   const [desktopOpen, setDesktopOpen] = useState(false);
   const [linuxDesktopOpen, setLinuxDesktopOpen] = useState(false);
+  const [isolatedLinuxDesktop, setIsolatedLinuxDesktop] = useState(false);
   const [terminalChoice, setTerminalChoice] = useState(null);
   const [openingSession, setOpeningSession] = useState("");
   const [sessionAccount, setSessionAccount] = useState(null);
@@ -359,6 +360,7 @@ function App() {
     () => {setManagementPage(""); setHome(false); setLinuxDesktopOpen(false); setDesktopOpen(true);},
     () => {setDesktopOpen(false); setHome(true);}, notify, (...args) => confirm(...args), desktopOpen && running && status?.account_desktops_supported && !managementPage, status?.desktop_catalog_revision);
   const viewingAccountDesktop = desktopOpen && accountDesktops.panes.length > 0;
+  const viewingIsolatedLinuxDesktop = linuxDesktopOpen && isolatedLinuxDesktop;
   const audio = useAudioOutput(running && !viewingAccountDesktop && !storageRecovery && !status?.environment_update_required && !connectionError);
   useEffect(() => {
     if (audio.error) setToast(audio.error);
@@ -407,7 +409,7 @@ function App() {
   const clipboardRef = useRef(null);
   const accountDesktopControl = useRef(null);
   useEffect(() => {
-    if (!status?.ready || viewingAccountDesktop || !nativeAvailable()) return;
+    if (!status?.ready || viewingAccountDesktop || viewingIsolatedLinuxDesktop || !nativeAvailable()) return;
     const clipboard = shareClipboard({
       connect: () => new WebSocket(runtimeSocketURL("/clipboard")), native,
       onStatus: setToast,
@@ -417,7 +419,7 @@ function App() {
     clipboardRef.current = clipboard;
     window.cageSyncClipboard = () => clipboard.sync();
     return () => { clipboardRef.current = null; clipboard.dispose(); delete window.cageSyncClipboard; };
-  }, [status?.ready, viewingAccountDesktop, clipboardConnection]);
+  }, [status?.ready, viewingAccountDesktop, viewingIsolatedLinuxDesktop, clipboardConnection]);
   useEffect(() => {
     clipboardRef.current?.setVisible(windowVisible);
   }, [windowVisible]);
@@ -1930,6 +1932,7 @@ function App() {
               onStatus={notify} onFallback={(text, message) => setTransfer({ text, message })}
               onConfirm={confirm} onDetails={() => setDetails(true)}
               sidebarCollapsed={sidebarCollapsed}
+              onIsolatedChange={setIsolatedLinuxDesktop}
               onExpand={() => persist("cage-sidebar-collapsed", false, setSidebarCollapsed)}
             />}
             {status.environment_update_required && !busy && (

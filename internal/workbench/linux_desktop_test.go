@@ -3,6 +3,7 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sylvinus/agent-vm/internal/cage"
+	"github.com/sylvinus/agent-vm/internal/managedproxy"
 )
 
 func enableMockRunningVM(t *testing.T, s *Server) {
@@ -133,9 +135,15 @@ func TestLinuxDesktopScriptKeyringAndSafety(t *testing.T) {
 		"org.freedesktop.Secret.Collection Locked",
 		`touch "$XDG_RUNTIME_DIR/keyring-ready"`,
 		"无法解锁客机密钥环，已有密钥数据未修改。",
-		`timeout 5 sh -c 'cat >"$1/unlock"' sh /run/cage-linux-desktop`,
+		`timeout 5 sh -c 'cat >"$1/unlock"' sh "$runtime"`,
 		`env["XDG_CURRENT_DESKTOP"] = "XFCE"`,
 		`env["XDG_SESSION_TYPE"] = "x11"`,
+		`NetworkNamespacePath=/run/netns/$ns`,
+		`BindReadOnlyPaths=/etc/netns/$ns/resolv.conf:/etc/resolv.conf`,
+		`InaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/dbus/system_bus_socket -/run/nscd/socket`,
+		`-displayfd 3`,
+		`sudo nsenter --mount="/proc/${main_pid}/ns/mnt"`,
+		`shutil.rmtree(target)`,
 	}
 	for _, snippet := range required {
 		if !strings.Contains(linuxDesktopScript, snippet) {
@@ -173,6 +181,123 @@ func TestLinuxDesktopStartCommandPassesKeyViaStdin(t *testing.T) {
 	stdinBytes, err := io.ReadAll(cmd.Stdin)
 	if err != nil {
 		t.Fatalf("read cmd.Stdin: %v", err)
+	}
+	if !bytes.Equal(stdinBytes, key) {
+		t.Fatalf("cmd.Stdin = %q, want %q", stdinBytes, key)
+	}
+}
+
+func TestLinuxDesktopInstancesCRUDAndValidation(t *testing.T) {
+	s := testServer(t)
+
+	// 准备测试代理节点仓库（模拟远端 SOCKS5 节点）
+	p := managedproxy.Store{
+		Version: 1,
+		Port:    17896,
+		Auth:    managedproxy.Token(),
+	}
+	if err := p.Import("src", "", []byte(`proxies: [{name: 住宅节点, type: socks5, server: 203.0.113.10, port: 1080}]`), "src-1", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	nodeID := p.Sources[0].Nodes[0].ID
+
+	// 空名或非法节点应返回 400
+	if w := request(s, "POST", "/api/linux-desktop/instances", s.origin, `{"name":"   ","proxy_node_id":""}`, true); w.Code != http.StatusBadRequest {
+		t.Fatalf("empty name: got %d, want 400", w.Code)
+	}
+	if w := request(s, "POST", "/api/linux-desktop/instances", s.origin, `{"name":"ops","proxy_node_id":"bad"}`, true); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid node: got %d, want 400", w.Code)
+	}
+
+	// 合法创建绑定住宅节点的隔离桌面
+	w := request(s, "POST", "/api/linux-desktop/instances", s.origin, fmt.Sprintf(`{"name":"运维桌面","proxy_node_id":%q}`, nodeID), true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create instance: got %d (%s)", w.Code, w.Body.String())
+	}
+	var created linuxDesktopInstanceView
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if !validClaudeID(created.ID) || created.Name != "运维桌面" || created.ProxyNodeID != nodeID || created.ProxyNodeName != "住宅节点" || !created.NodeAvailable {
+		t.Fatalf("unexpected created instance: %+v", created)
+	}
+
+	// 查询列表在未启动 VM 时也应返回已配置实例
+	w = request(s, "GET", "/api/linux-desktop/instances", s.origin, "", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list instances: got %d (%s)", w.Code, w.Body.String())
+	}
+	var listResp linuxDesktopInstancesResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Instances) != 1 || listResp.Instances[0].ID != created.ID {
+		t.Fatalf("unexpected list response: %+v", listResp)
+	}
+
+	// 更新名称与切换为共享出口
+	w = request(s, "PATCH", "/api/linux-desktop/instances/"+created.ID, s.origin, `{"name":"运维桌面-改","proxy_node_id":""}`, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("patch instance: got %d (%s)", w.Code, w.Body.String())
+	}
+	var updated linuxDesktopInstanceView
+	if err := json.Unmarshal(w.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Name != "运维桌面-改" || updated.ProxyNodeID != "" || !updated.NodeAvailable {
+		t.Fatalf("unexpected updated instance: %+v", updated)
+	}
+
+	// 访问不存在实例或非法动作应返回 404
+	if w := request(s, "POST", "/api/linux-desktop/instances/"+created.ID+"/invalid", s.origin, "{}", true); w.Code != http.StatusNotFound {
+		t.Fatalf("invalid action: got %d, want 404", w.Code)
+	}
+	if w := request(s, "GET", "/api/linux-desktop/instances/not-an-id/vnc-credentials", s.origin, "", true); w.Code != http.StatusNotFound {
+		t.Fatalf("invalid instance id: got %d, want 404", w.Code)
+	}
+
+	// 未启动 VM 时启动控制应返回 409
+	if w := request(s, "POST", "/api/linux-desktop/instances/"+created.ID+"/start", s.origin, "{}", true); w.Code != http.StatusConflict {
+		t.Fatalf("start without VM: got %d, want 409", w.Code)
+	}
+
+	// 删除实例（未运行 VM 时直接清理本地注册表）
+	w = request(s, "DELETE", "/api/linux-desktop/instances/"+created.ID, s.origin, "", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("delete instance: got %d (%s)", w.Code, w.Body.String())
+	}
+	awaitJobIdle(t, &s.jobs)
+
+	w = request(s, "GET", "/api/linux-desktop/instances", s.origin, "", true)
+	if err := json.Unmarshal(w.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Instances) != 0 {
+		t.Fatalf("expected 0 instances after delete, got %d", len(listResp.Instances))
+	}
+}
+
+func TestLinuxDesktopInstanceStartCommandPassesEnvAndStdinKey(t *testing.T) {
+	s := testServer(t)
+	id := strings.Repeat("a", 24)
+	key := []byte("isolated-desktop-unlock-secret")
+	cmd := s.buildStartLinuxDesktopInstanceCmd(context.Background(), id, "node-"+id, "America/New_York", "en-US", key)
+
+	remoteCmd := cmd.Args[len(cmd.Args)-1]
+	if !strings.Contains(remoteCmd, "CAGE_DESKTOP_TZ=America/New_York") ||
+		!strings.Contains(remoteCmd, "CAGE_DESKTOP_LANGUAGE=en-US") ||
+		!strings.Contains(remoteCmd, "instance-start "+id+" node-"+id) {
+		t.Fatalf("unexpected isolated start command: %q", remoteCmd)
+	}
+	if strings.Contains(remoteCmd, string(key)) {
+		t.Fatalf("secret leaked into remote command")
+	}
+	stdinBytes, err := io.ReadAll(cmd.Stdin)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if !bytes.Equal(stdinBytes, key) {
 		t.Fatalf("cmd.Stdin = %q, want %q", stdinBytes, key)
