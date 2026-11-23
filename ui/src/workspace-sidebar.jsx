@@ -8,6 +8,7 @@ import {
   Folder,
   FolderOpen,
   Globe2,
+  LayoutGrid,
   Monitor,
   Network,
   PanelLeftClose,
@@ -77,9 +78,11 @@ export function WorkspaceSidebar({
   claudeAccountsOpen,
   onClaudeWeb,
   onClaudeDesktop,
+  onLinuxDesktop,
   accountDesktops,
   onDesktopRename,
   desktopOpen,
+  linuxDesktopOpen,
   onEditor,
   onSettings,
   onAccountConfirm,
@@ -166,7 +169,7 @@ export function WorkspaceSidebar({
       </div>
       <nav className="sidebar-navigation" aria-label={tr("主导航")}>
         {ssh && <button className="sidebar-link ssh-navigation" onClick={ssh.open} aria-label={tr("SSH 主机")}><Server size={17} />SSH</button>}
-        <div className={`sidebar-browser-row ${!desktopOpen && !home && tabs.some((tab) => tab.id === active && tab.kind !== "terminal") ? "selected" : ""}`}>
+        <div className={`sidebar-browser-row ${!desktopOpen && !linuxDesktopOpen && !home && tabs.some((tab) => tab.id === active && tab.kind !== "terminal") ? "selected" : ""}`}>
           <button
             className="sidebar-link"
             onClick={onBrowser}
@@ -188,6 +191,15 @@ export function WorkspaceSidebar({
           </button>
         </div>
         {accountDesktops ? <DesktopList model={accountDesktops} disabled={!running || busy} selected={desktopOpen} onDefault={onClaudeDesktop} onRename={onDesktopRename} /> : <button className={`sidebar-link ${desktopOpen?"selected":""}`} onClick={onClaudeDesktop} disabled={!running||busy}><Monitor size={17}/>Claude Desktop</button>}
+        <button
+          className={`sidebar-link ${linuxDesktopOpen ? "selected" : ""}`}
+          onClick={onLinuxDesktop}
+          disabled={!running || busy}
+          aria-current={linuxDesktopOpen ? "page" : undefined}
+        >
+          <LayoutGrid size={17} />
+          Linux 桌面
+        </button>
         <button className={`sidebar-link ${claudeAccountsOpen ? "selected" : ""}`} onClick={onClaudeAccounts}
           aria-current={claudeAccountsOpen ? "page" : undefined}>
           <UsersRound size={17} />{tr("Claude 账号管理")}
@@ -362,7 +374,7 @@ export function WorkspaceSidebar({
                       openingSession={openingSession}
                       sessionOpenError={sessionOpenError}
                       onSessionAccount={onSessionAccount}
-                      active={home || desktopOpen ? "" : active}
+                      active={home || desktopOpen || linuxDesktopOpen ? "" : active}
                       label={tr("{0} 的终端", (project))}
                       busy={busy}
                       ready={ready}
@@ -416,7 +428,7 @@ export function WorkspaceSidebar({
             <WorkspaceTabs
               tabs={otherTerminals}
               saved={saved}
-              active={home || desktopOpen ? "" : active}
+              active={home || desktopOpen || linuxDesktopOpen ? "" : active}
               label={tr("其他终端")}
               busy={busy}
               ready={ready}

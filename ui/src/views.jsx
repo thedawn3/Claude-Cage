@@ -30,7 +30,7 @@ import { useTranslation, translate } from "./interface-language.mjs";
 const terminalAccountRequest = (path, options) => api("/cli" + path, options.body);
 
 export const RemoteView = forwardRef(function RemoteView(
-  { visible, focused = true, keyboard, systemClipboard = true, tabId, copyScope = tabId, onStatus, onFallback, desktop = false, zoom = 1 },
+  { visible, focused = true, keyboard, systemClipboard = true, tabId, copyScope = tabId, onStatus, onFallback, desktop = false, apiPrefix = "", zoom = 1, clipboardActive, syncClipboard },
   ref,
 ) {
   const windowVisible = useWindowVisibility();
@@ -40,7 +40,7 @@ export const RemoteView = forwardRef(function RemoteView(
     input = useRef(),
     current = useRef({ visible, keyboard, onStatus, onFallback }),
     displayResize = useRef();
-  current.current = { visible: screenVisible && focused, keyboard, systemClipboard, tabId, onStatus, onFallback, zoom };
+  current.current = { visible: screenVisible && focused, keyboard, systemClipboard, tabId, onStatus, onFallback, zoom, clipboardActive, syncClipboard };
   const failures = useRef(0);
   const [connection, setConnection] = useState("connecting"),
     [attempt, setAttempt] = useState(0),
@@ -82,7 +82,9 @@ export const RemoteView = forwardRef(function RemoteView(
         Math.min(1000 * 2 ** failures.current++, 5000),
       );
     };
-    const desktopPrefix = desktop ? "/claude-desktop" : "";
+    const desktopPrefix = apiPrefix || (desktop ? "/claude-desktop" : "");
+    // Linux 完整桌面（:79 及独立隔离实例）不共用 Claude Desktop（:78）的 native-input 通道
+    const isLinuxDesktop = apiPrefix.startsWith("/linux-desktop");
     api(`${desktopPrefix}/vnc-credentials`)
       .then(({ password, display_scale, dynamic_scale, pixel_wheel }) => {
         if (disposed) return;
@@ -115,7 +117,7 @@ export const RemoteView = forwardRef(function RemoteView(
           setConnection("connected");
           sizeSync = displaySizeSync(
             async (size) => {
-              const reply = await api(desktop ? "/claude-desktop/resize" : "/browser/resize", size);
+              const reply = await api(apiPrefix ? `${apiPrefix}/resize` : (desktop ? "/claude-desktop/resize" : "/browser/resize"), size);
               // The guest kept its own density: size the display for that one.
               if (size.scale !== undefined && reply?.scale !== size.scale && followScreen) {
                 followScreen = false;
@@ -155,6 +157,8 @@ export const RemoteView = forwardRef(function RemoteView(
             runKeyAction: action => client.cageRunInput(action),
           }, container, {
             systemClipboard: () => current.current.systemClipboard,
+            clipboardActive: () => current.current.clipboardActive ? current.current.clipboardActive() : window.cageSharedClipboardActive,
+            syncClipboard: () => current.current.syncClipboard ? current.current.syncClipboard() : window.cageSyncClipboard(),
             copyText: !desktop
               ? (_sendCopy, valid, { id, context, key }) => {
                 if (current.current.systemClipboard !== false) return undefined;
@@ -187,7 +191,7 @@ export const RemoteView = forwardRef(function RemoteView(
             },
             insertText: (text) => {
               if (desktop) {
-                if (!window.cageSharedClipboardActive) return client.cagePasteText(text);
+                if (isLinuxDesktop || !window.cageSharedClipboardActive) return client.cagePasteText(text);
                 return client.cageRunInput(async () => {
                   const valid = () => !disposed && current.current.visible;
                   const state = await api("/input", { target: "desktop", id: "desktop", mode: "status" });
@@ -206,22 +210,26 @@ export const RemoteView = forwardRef(function RemoteView(
                 return api("/browser/insert-text", { id, text });
               });
             },
-            insertComposition: (id, value) => client.cageRunInput(async () => {
-              if (value.mode !== "cancel" && (disposed || !current.current.visible ||
-                  (desktop ? "desktop" : current.current.tabId) !== id))
-                throw new Error("输入位置已切换，请重新输入");
-              const result = await api("/input", { target: desktop ? "desktop" : "browser", id, ...value });
-              if (value.mode !== "cancel" && !result.available)
-                throw new Error("输入位置已失去焦点，请重新输入");
-              return result;
-            }),
+            insertComposition: isLinuxDesktop
+              ? undefined
+              : (id, value) => client.cageRunInput(async () => {
+                if (value.mode !== "cancel" && (disposed || !current.current.visible ||
+                    (desktop ? "desktop" : current.current.tabId) !== id))
+                  throw new Error("输入位置已切换，请重新输入");
+                const result = await api("/input", { target: desktop ? "desktop" : "browser", id, ...value });
+                if (value.mode !== "cancel" && !result.available)
+                  throw new Error("输入位置已失去焦点，请重新输入");
+                return result;
+              }),
             tabId: () => desktop ? "desktop" : current.current.tabId,
-            caretRect: async (session) => {
-              const id = desktop ? "desktop" : current.current.tabId;
-              const value = await api("/input", { target: desktop ? "desktop" : "browser", id, mode: "status", session });
-              return !disposed && current.current.visible &&
-                (desktop ? "desktop" : current.current.tabId) === id ? value : null;
-            },
+            caretRect: isLinuxDesktop
+              ? undefined
+              : async (session) => {
+                const id = desktop ? "desktop" : current.current.tabId;
+                const value = await api("/input", { target: desktop ? "desktop" : "browser", id, mode: "status", session });
+                return !disposed && current.current.visible &&
+                  (desktop ? "desktop" : current.current.tabId) === id ? value : null;
+              },
             mode: () => current.current.keyboard,
             isActive: () => current.current.visible,
             onStatus: (t) => current.current.onStatus(t),
@@ -260,7 +268,7 @@ export const RemoteView = forwardRef(function RemoteView(
       client?.disconnect();
       rfb.current = null;
     };
-  }, [attempt, screenVisible, desktop]);
+  }, [attempt, screenVisible, desktop, apiPrefix]);
   useEffect(() => {
     if (focused && screenVisible && connection === "connected") {
       const t = setTimeout(() => { if (!document.activeElement?.closest(".chrome")) rfb.current?.focus(); }, 80);

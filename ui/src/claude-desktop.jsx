@@ -32,7 +32,7 @@ export function useDesktopZoom() {
   return [zoom, setZoom];
 }
 
-export function DesktopToolbar({ desktop, platform, title = "Claude Desktop", zoom, setZoom, onConfirm, onStop, busy, refresh, sidebarCollapsed, onExpand, children }) {
+export function DesktopToolbar({ desktop, platform, title = "Claude Desktop", stopConfirmTitle = "关闭 Claude Desktop？", zoom, setZoom, onConfirm, onStop, busy, refresh, sidebarCollapsed, onExpand, children }) {
   const tr = useTranslation();
   const [hidden, setHidden] = useState(() => {
     try { return localStorage.getItem("cage-desktop-toolbar-hidden") === "true"; }
@@ -89,7 +89,7 @@ export function DesktopToolbar({ desktop, platform, title = "Claude Desktop", zo
             onClick={async () => {
               if (
                 await onConfirm({
-                  title: "关闭 Claude Desktop？",
+                  title: stopConfirmTitle,
                   body: "请先保存应用内的工作。浏览器和 Cage 终端会继续运行。",
                   confirm: "关闭应用",
                 })

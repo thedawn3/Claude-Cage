@@ -331,15 +331,23 @@ def pixel_signature(width, height, rowstride, channels, pixels):
     return digest.digest()
 
 
+def valid_unit_prefix(prefix):
+    # 仅允许预定义的受控桌面服务前缀，避免注入 systemd 单元名与运行时路径
+    if prefix not in ('desktop', 'linux-desktop'):
+        raise ValueError('Invalid desktop prefix')
+    return prefix
+
+
 def valid_desktop_instance(instance):
     if not isinstance(instance, str) or len(instance) != 24 or any(c not in '0123456789abcdef' for c in instance):
         raise ValueError('Invalid desktop instance')
     return instance
 
 
-def desktop_display(instance, runtime_root=Path('/run')):
+def desktop_display(instance, runtime_root=Path('/run'), prefix='desktop'):
+    valid_unit_prefix(prefix)
     valid_desktop_instance(instance)
-    directory = runtime_root / ('desktop-' + instance)
+    directory = runtime_root / (prefix + '-' + instance)
     display_file, authority = directory / 'display', directory / 'Xauthority'
     if directory.is_symlink() or display_file.is_symlink() or authority.is_symlink():
         raise ValueError('Invalid desktop runtime')
@@ -349,9 +357,10 @@ def desktop_display(instance, runtime_root=Path('/run')):
     return ':' + number, str(authority)
 
 
-def desktop_pid(instance):
+def desktop_pid(instance, prefix='desktop'):
+    valid_unit_prefix(prefix)
     valid_desktop_instance(instance)
-    result = subprocess.run(['systemctl', 'show', 'desktop-' + instance + '.service',
+    result = subprocess.run(['systemctl', 'show', prefix + '-' + instance + '.service',
                              '--property=MainPID', '--value'],
                             check=True, capture_output=True, text=True, timeout=5)
     pid = int(result.stdout.strip())
@@ -360,8 +369,8 @@ def desktop_pid(instance):
     return pid
 
 
-def enter_desktop_mount_namespace(instance):
-    pid = desktop_pid(instance)
+def enter_desktop_mount_namespace(instance, prefix='desktop'):
+    pid = desktop_pid(instance) if prefix == 'desktop' else desktop_pid(instance, prefix=prefix)
     descriptor = os.open('/proc/' + str(pid) + '/ns/mnt', os.O_RDONLY)
     try:
         os.setns(descriptor, 0)
@@ -372,12 +381,12 @@ def enter_desktop_mount_namespace(instance):
     return pid
 
 
-def bridge_desktop(instance):
-    display, authority = desktop_display(instance)
+def bridge_desktop(instance, prefix='desktop'):
+    display, authority = desktop_display(instance) if prefix == 'desktop' else desktop_display(instance, prefix=prefix)
     # Join the instance's PrivateTmp mount namespace in the parent so file
     # imports, exports, and CacheRegistry receipts stay isolated per instance
     # while remaining visible to the X11 worker and Claude Desktop.
-    pid = enter_desktop_mount_namespace(instance)
+    pid = enter_desktop_mount_namespace(instance) if prefix == 'desktop' else enter_desktop_mount_namespace(instance, prefix=prefix)
     net_fd = os.open('/proc/' + str(pid) + '/ns/net', os.O_RDONLY)
     try:
         bridge(displays=((display, 'cage'),), authorities={display: authority},
@@ -394,6 +403,9 @@ def clipboard_worker(name, connection, authority=None):
         os.environ['XAUTHORITY'] = authority
     elif name == ':78':
         os.environ['XAUTHORITY'] = '/run/cage-desktop/Xauthority'
+    elif name == ':79':
+        # Linux 完整桌面（XFCE4）使用独立的运行时 Xauthority 凭据文件
+        os.environ['XAUTHORITY'] = '/run/cage-linux-desktop/Xauthority'
     else:
         os.environ.pop('XAUTHORITY', None)
     import gi
@@ -616,7 +628,7 @@ def bridge_wait_timeout(worker_count, total_displays, cleanup_ready, cache_retry
     return timeout
 
 
-def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, stdout=None,
+def bridge(displays=((':77', 'cage-browser'), (':78', 'cage'), (':79', 'cage')), stdin_fd=None, stdout=None,
            registry=None, spawn_worker=None, display_exists=None, materialize=materialize_guest_files,
            authorities=None, namespace_fds=()):
     # GTK's providers use a default display. Keep one small worker per X11
@@ -833,33 +845,46 @@ def main(argv=None):
     if len(args) == 2 and args[0] == '--desktop':
         bridge_desktop(args[1])
         return
+    if len(args) == 2 and args[0] == '--linux-desktop':
+        bridge_desktop(args[1], prefix='linux-desktop')
+        return
     if args[0] == '--import':
         session = ''
         desktop = ''
+        prefix = 'desktop'
         index = 1
         while index < len(args):
             flag = args[index]
             if flag == '--session' and index + 1 < len(args) and not session:
                 session = args[index + 1]
                 index += 2
-            elif flag == '--desktop' and index + 1 < len(args) and not desktop:
+            elif flag in ('--desktop', '--linux-desktop') and index + 1 < len(args) and not desktop:
                 desktop = args[index + 1]
+                prefix = 'linux-desktop' if flag == '--linux-desktop' else 'desktop'
                 index += 2
             else:
                 raise ValueError('Invalid clipboard import arguments')
         if desktop:
-            enter_desktop_mount_namespace(desktop)
+            if prefix == 'desktop':
+                enter_desktop_mount_namespace(desktop)
+            else:
+                enter_desktop_mount_namespace(desktop, prefix=prefix)
         print(json.dumps({'paths': import_files(sys.stdin.buffer, session)}))
         return
     if len(args) in (3, 5) and args[0] == '--export-user' and args[1] in ('cage', 'cage-browser') and args[2] == '--paths-stdin':
         desktop = ''
+        prefix = 'desktop'
         if len(args) == 5:
-            if args[3] != '--desktop':
+            if args[3] not in ('--desktop', '--linux-desktop'):
                 raise ValueError('Invalid clipboard export arguments')
+            prefix = 'linux-desktop' if args[3] == '--linux-desktop' else 'desktop'
             desktop = args[4]
         import pwd
         if desktop:
-            enter_desktop_mount_namespace(desktop)
+            if prefix == 'desktop':
+                enter_desktop_mount_namespace(desktop)
+            else:
+                enter_desktop_mount_namespace(desktop, prefix=prefix)
         selection = sys.stdin.buffer.read((1 << 20) + 1)
         if len(selection) > 1 << 20:
             raise ValueError('file selection exceeded its limit')

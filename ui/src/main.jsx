@@ -45,6 +45,7 @@ import { ProjectRecovery } from "./project-recovery";
 import { DesktopPanes, useAccountDesktops } from "./account-desktops";
 import { mergedDefaultInstance } from "./account-desktop-state.mjs";
 import { ClaudeDesktop } from "./claude-desktop";
+import { LinuxDesktop } from "./linux-desktop";
 import { ClaudeAccountsPanel, useClaudeAccounts } from "./claude-accounts";
 import { AccountProvider, AccountGate, useAccount } from "./account";
 import { BrowserHeader, BrowserTabRail, TerminalHeader, ExpandSidebar, ExpandPane } from "./pane-headers";
@@ -119,6 +120,8 @@ function App() {
   const [pluginView, setPluginView] = useState("");
   const [tailnetLogin, setTailnetLogin] = useState(null);
   const [desktopOpen, setDesktopOpen] = useState(false);
+  const [linuxDesktopOpen, setLinuxDesktopOpen] = useState(false);
+  const [isolatedLinuxDesktop, setIsolatedLinuxDesktop] = useState(false);
   const [terminalChoice, setTerminalChoice] = useState(null);
   const [openingSession, setOpeningSession] = useState("");
   const [sessionAccount, setSessionAccount] = useState(null);
@@ -211,21 +214,23 @@ function App() {
   activeRef.current = active;
   readyRef.current = Boolean(status?.ready);
   const storageRecovery = status?.storage_recovery?.required;
+  const anyDesktopOpen = desktopOpen || linuxDesktopOpen;
   const current = tabs.find((t) => t.id === active),
-    terminal = !desktopOpen && current?.kind === "terminal",
+    terminal = !anyDesktopOpen && current?.kind === "terminal",
     busy = Boolean(status?.job?.running),
-    showHome = storageRecovery || !desktopOpen && (home || !status?.vm_running || !current);
+    showHome = storageRecovery || !anyDesktopOpen && (home || !status?.vm_running || !current);
   const setupProgress = status?.job?.setup_progress && (busy || status.job.error);
   const cliSessions = useCLISessions(Boolean(status && !busy && !storageRecovery), windowVisible);
   useEffect(() => {
     if (storageRecovery) {
       setDesktopOpen(false);
+      setLinuxDesktopOpen(false);
       setHome(true);
       setStartRequest(null);
     }
   }, [storageRecovery]);
   const other = tabs.find(tab => tab.id === layout.other);
-  const split = Boolean(other && current && !showHome && !desktopOpen);
+  const split = Boolean(other && current && !showHome && !anyDesktopOpen);
   const panes = !split ? [current].filter(Boolean)
     : layout.side === "left" ? [current, other] : [other, current];
   const webPanes = panes.filter(tab => tab.kind !== "terminal");
@@ -238,21 +243,21 @@ function App() {
     ? nativeSplit?.left === leftId && nativeSplit?.right === rightId
     : !nativeSplit;
   const liveBrowser = webPanes.find(tab => tab.id === browser.active) || webPanes[0];
-  const liveBrowserVisible = !managementPage && !desktopOpen && !showHome && status?.ready &&
+  const liveBrowserVisible = !managementPage && !anyDesktopOpen && !showHome && status?.ready &&
     liveBrowser && splitReady && (!split || browser.active === liveBrowser.id);
   const viewBeforeBrowser = useRef(null);
   const browserDismissed = useRef(false);
-  const browserVisible = !desktopOpen && !showHome && webPanes.length > 0;
+  const browserVisible = !anyDesktopOpen && !showHome && webPanes.length > 0;
   const browserWasVisible = useRef(false);
   useEffect(() => {
     // Preserve the return destination until the last tab's removal is handled,
     // including removals received through events or fallback polling.
     if (browserWasVisible.current && !tabs.some(tab => tab.kind !== "terminal")) closeBrowser();
     else if (!browserVisible) viewBeforeBrowser.current = {
-      layout, home: showHome, desktopOpen, selectedProject,
+      layout, home: showHome, desktopOpen, linuxDesktopOpen, selectedProject,
     };
     browserWasVisible.current = browserVisible;
-  }, [browserVisible, layout, showHome, desktopOpen, selectedProject, tabs]);
+  }, [browserVisible, layout, showHome, desktopOpen, linuxDesktopOpen, selectedProject, tabs]);
   const closeBrowser = () => {
     const previous = viewBeforeBrowser.current;
     browserDismissed.current = true;
@@ -263,8 +268,9 @@ function App() {
     setLayout(id ? { ...restored, active: id,
       other: restored.other !== id && available(restored.other) ? restored.other : undefined,
     } : { active });
-    setHome(Boolean(previous?.home || !previous?.desktopOpen && !id));
+    setHome(Boolean(previous?.home || !previous?.desktopOpen && !previous?.linuxDesktopOpen && !id));
     setDesktopOpen(Boolean(previous?.desktopOpen));
+    setLinuxDesktopOpen(Boolean(previous?.linuxDesktopOpen));
     if (previous?.selectedProject) setSelectedProject(previous.selectedProject);
   };
   const splitQueue = useRef(Promise.resolve());
@@ -358,9 +364,10 @@ function App() {
   // A plugin page may mark its notice as an error, shown in the error color.
   const notify = (text, tone) => { setToast(text); setToastTone(tone === "error" ? "error" : ""); };
   const accountDesktops = useAccountDesktops(
-    () => {setManagementPage(""); setHome(false); setDesktopOpen(true);},
+    () => {setManagementPage(""); setHome(false); setLinuxDesktopOpen(false); setDesktopOpen(true);},
     () => {setDesktopOpen(false); setHome(true);}, notify, (...args) => confirm(...args), desktopOpen && running && status?.account_desktops_supported && !managementPage, status?.desktop_catalog_revision);
   const viewingAccountDesktop = desktopOpen && accountDesktops.panes.length > 0;
+  const viewingIsolatedLinuxDesktop = linuxDesktopOpen && isolatedLinuxDesktop;
   const audio = useAudioOutput(running && !viewingAccountDesktop && !storageRecovery && !status?.environment_update_required && !connectionError);
   useEffect(() => {
     if (audio.error) setToast(audio.error);
@@ -409,7 +416,7 @@ function App() {
   const clipboardRef = useRef(null);
   const accountDesktopControl = useRef(null);
   useEffect(() => {
-    if (!status?.ready || viewingAccountDesktop || !nativeAvailable()) return;
+    if (!status?.ready || viewingAccountDesktop || viewingIsolatedLinuxDesktop || !nativeAvailable()) return;
     const clipboard = shareClipboard({
       connect: () => new WebSocket(runtimeSocketURL("/clipboard")), native,
       onStatus: setToast,
@@ -419,7 +426,7 @@ function App() {
     clipboardRef.current = clipboard;
     window.cageSyncClipboard = () => clipboard.sync();
     return () => { clipboardRef.current = null; clipboard.dispose(); delete window.cageSyncClipboard; };
-  }, [status?.ready, viewingAccountDesktop, clipboardConnection]);
+  }, [status?.ready, viewingAccountDesktop, viewingIsolatedLinuxDesktop, clipboardConnection]);
   useEffect(() => {
     clipboardRef.current?.setVisible(windowVisible);
   }, [windowVisible]);
@@ -449,6 +456,7 @@ function App() {
       if (browserError || !browserStreamReady.current) refreshStatus.current?.();
     }
     setDesktopOpen(false);
+    setLinuxDesktopOpen(false);
     setHome(false);
     if (tab?.kind === "browser-settings") setLayout({ active: id });
     else setActive(id);
@@ -470,7 +478,7 @@ function App() {
   };
   const destination = (id, x, y) => {
     const box = workspaceBox.current?.getBoundingClientRect();
-    if (!box || busy || !running || desktopOpen || tabs.length < 2 ||
+    if (!box || busy || !running || anyDesktopOpen || tabs.length < 2 ||
         document.elementFromPoint(x, y)?.closest(".chrome") ||
         !tabs.some(tab => tab.id === id) || tabs.find(tab => tab.id === id)?.kind === "browser-settings" ||
         current?.kind === "browser-settings" || x < box.left || x > box.right ||
@@ -523,6 +531,7 @@ function App() {
     if (result) {
       setManagementPage("");
       setDesktopOpen(false);
+      setLinuxDesktopOpen(false);
       setHome(false);
       setTabs((list) =>
         list.some((t) => t.id === result.id)
@@ -547,7 +556,7 @@ function App() {
     if (!result?.id) return;
     browserDismissed.current = false;
     setTailnetLogin(null);
-    setManagementPage(""); setDesktopOpen(false); setHome(false);
+    setManagementPage(""); setDesktopOpen(false); setLinuxDesktopOpen(false); setHome(false);
     setTabs(previous => previous.some(tab => tab.id === result.id)
       ? previous.map(tab => tab.id === result.id ? { ...tab, ...result } : tab)
       : [...previous, result]);
@@ -613,6 +622,7 @@ function App() {
     setTabs((list) => [...list.filter((t) => t.id !== tab.id && (!tab.cli_session_id || t.cli_session_id !== tab.cli_session_id)), tab]);
     setSelectedProject(result.workspace);
     setDesktopOpen(false);
+    setLinuxDesktopOpen(false);
     setHome(false);
     setActive(tab.id);
   };
@@ -681,6 +691,7 @@ function App() {
     if (result) {
       setManagementPage("");
       setDesktopOpen(false);
+      setLinuxDesktopOpen(false);
       setHome(false);
       setTabs((list) =>
         list.some((t) => t.id === result.id)
@@ -891,6 +902,7 @@ function App() {
           if (b.tabs.some(t => t.login && t.id === b.active) && !browserIds.current.has(b.active)) setManagementPage("");
           if (!browserDismissed.current && initialized.current && b.active && b.active !== activeRef.current && !browserIds.current.has(b.active)) {
             setDesktopOpen(false);
+            setLinuxDesktopOpen(false);
             setHome(false);
           }
           if (
@@ -979,6 +991,7 @@ function App() {
     settingsOpen,
     managementPage,
     desktopOpen,
+    linuxDesktopOpen,
     viewingAccountDesktop,
     showHome,
     safetyOpen,
@@ -1013,6 +1026,7 @@ function App() {
       setSafetyOpen(false);
       setManagementPage("");
       setDesktopOpen(false);
+      setLinuxDesktopOpen(false);
       setHome(false);
       void state.select(tabId, true);
     };
@@ -1042,6 +1056,7 @@ function App() {
         state.settingsOpen ||
         state.managementPage ||
         state.desktopOpen ||
+        state.linuxDesktopOpen ||
         state.viewingAccountDesktop ||
         state.showHome ||
         state.safetyOpen ||
@@ -1086,6 +1101,7 @@ function App() {
           void currentDesktops.act(merged, "start");
         } else {
           currentDesktops?.clear();
+          setLinuxDesktopOpen(false);
           setDesktopOpen(true);
           setHome(false);
           setSettingsOpen(false);
@@ -1112,6 +1128,7 @@ function App() {
       }
       if (!browserDismissed.current && b.active && b.focus) {
         setDesktopOpen(false);
+        setLinuxDesktopOpen(false);
         setHome(false);
       }
       if (
@@ -1144,7 +1161,7 @@ function App() {
   }, [toast]);
   useEffect(() => {
     if (!tailnetLogin) return;
-    if (!status?.ready || managementPage || showHome || desktopOpen) {
+    if (!status?.ready || managementPage || showHome || anyDesktopOpen) {
       setTailnetLogin(null);
       return;
     }
@@ -1166,7 +1183,7 @@ function App() {
     };
     void check();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [tailnetLogin, managementPage, settingsOpen, desktopOpen, showHome, status?.ready]);
+  }, [tailnetLogin, managementPage, settingsOpen, anyDesktopOpen, showHome, status?.ready]);
   useEffect(() => {
     if (!managementPage) return;
     document.getElementById(managementPage + "-title")?.focus();
@@ -1243,7 +1260,7 @@ function App() {
           input?.focus();
           input?.select();
         };
-      if (k === "w" && current && !desktopOpen) handle = () => closeTab(current);
+      if (k === "w" && current && !anyDesktopOpen) handle = () => closeTab(current);
       if (/^[1-9]$/.test(k)) {
         const tab = k === "9" ? switchTabs.at(-1) : switchTabs[Number(k) - 1];
         if (tab) handle = () => select(tab.id);
@@ -1344,6 +1361,7 @@ function App() {
         )
           document.dispatchEvent(new Event("cage-close-modal"));
         else if (desktopOpen) setDesktopOpen(false);
+        else if (linuxDesktopOpen) setLinuxDesktopOpen(false);
         else if (current) await closeTab(current);
       }
       if (command === "quit") {
@@ -1405,6 +1423,7 @@ function App() {
     savedTabs,
     selectedProject,
     desktopOpen,
+    linuxDesktopOpen,
     viewingAccountDesktop,
     terminalChoice,
   ]);
@@ -1496,6 +1515,14 @@ function App() {
   useEffect(() => {
     if (status?.workspace) setSelectedProject(status.workspace);
   }, [status?.workspace]);
+  // 必须在条件 return 之前无条件注册 resize Hook，避免首屏加载前后 Hook 数量不一致触发 React #310
+  useEffect(() => {
+    const onResize = () => {
+      setSidebarWidth((current) => clampSidebarWidth(current, window.innerWidth));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const finishDialog = async (value) => {
     if (!dialog || dialog.pending) return;
     if (value === true && dialog.submit) {
@@ -1764,7 +1791,7 @@ function App() {
             running={running}
             runtimeLabel={runtimeLabel}
             network={network}
-            onHome={() => { setManagementPage(""); setDesktopOpen(false); setHome(true); }}
+            onHome={() => { setManagementPage(""); setDesktopOpen(false); setLinuxDesktopOpen(false); setHome(true); }}
             onOpenProject={(path = "") => setProjectDialog({ path })}
             onSelect={select}
             onClose={closeTab}
@@ -1784,10 +1811,12 @@ function App() {
               if (window.matchMedia("(max-width: 520px)").matches) setSidebarCollapsed(true);
             }}
             desktopOpen={!managementPage && desktopOpen}
+            linuxDesktopOpen={!managementPage && linuxDesktopOpen}
             onClaudeWeb={() => openBrowserPage("https://claude.ai/")}
             accountDesktops={status.account_desktops_supported ? accountDesktops : null}
             onDesktopRename={(desktop) => setRename({ id: desktop.id, title: desktop.label || "", desktop: true })}
             onClaudeDesktop={() => {
+              setLinuxDesktopOpen(false);
               const merged = mergedDefaultInstance(accountDesktops.catalog);
               if (merged) {
                 void accountDesktops.act(merged, "start");
@@ -1797,6 +1826,13 @@ function App() {
               setManagementPage("");
               setHome(false);
               setDesktopOpen(true);
+            }}
+            onLinuxDesktop={() => {
+              accountDesktops.clear();
+              setManagementPage("");
+              setHome(false);
+              setDesktopOpen(false);
+              setLinuxDesktopOpen(true);
             }}
             onEditor={openEditor}
             onSettings={openSettings}
@@ -1898,6 +1934,14 @@ function App() {
               sidebarCollapsed={sidebarCollapsed}
               onExpand={() => persist("cage-sidebar-collapsed", false, setSidebarCollapsed)}
             />}
+            {!storageRecovery && linuxDesktopOpen && <LinuxDesktop
+              status={status} visible={!settingsOpen && !managementPage} remoteRef={remote}
+              onStatus={notify} onFallback={(text, message) => setTransfer({ text, message })}
+              onConfirm={confirm} onDetails={() => setDetails(true)}
+              sidebarCollapsed={sidebarCollapsed}
+              onIsolatedChange={setIsolatedLinuxDesktop}
+              onExpand={() => persist("cage-sidebar-collapsed", false, setSidebarCollapsed)}
+            />}
             {status.environment_update_required && !busy && (
               <div className="environment-update-banner" role="status">
                 <span>{status.environment_update_error || tr("环境组件需要更新。请先保存编辑器中的文件。")}</span>
@@ -1906,7 +1950,7 @@ function App() {
             )}
             {!storageRecovery && (status.vm_running || terminal) && (
               <>
-                {!desktopOpen && !showHome && webPanes.length > 0 && (
+                {!anyDesktopOpen && !showHome && webPanes.length > 0 && (
                   <section className={`pane-lane browser-lane ${browserTabLayout === "vertical" ? "vertical-browser" : ""} ${dualBrowser ? "" : "split-" + paneSide(webPanes[0].id)}`}>
                     {browserTabLayout === "vertical" && <BrowserTabRail tabs={browserTabs} metadata={metadata}
                       active={liveBrowser?.id} ready={status.ready} busy={busy} splitDrag={splitDrag}
@@ -1944,7 +1988,7 @@ function App() {
                   </section>
                 )}
                 {tabs.filter(t => t.kind === "terminal").map(tab => {
-                  const visible = !desktopOpen && !showHome && panes.some(pane => pane.id === tab.id);
+                  const visible = !anyDesktopOpen && !showHome && panes.some(pane => pane.id === tab.id);
                   return <section key={tab.id} className={`pane-lane terminal-lane split-${paneSide(tab.id)}`}
                     data-focused={active === tab.id} hidden={!visible}
                     onPointerDownCapture={() => focusHeader(tab)} onFocusCapture={() => focusHeader(tab)}>

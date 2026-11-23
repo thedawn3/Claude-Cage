@@ -397,5 +397,76 @@ class BridgeEventLoopTests(unittest.TestCase):
                 stdout_reader.close()
 
 
+class LinuxDesktopClipboardTests(unittest.TestCase):
+    def test_bridge_default_displays_include_linux_desktop_79(self):
+        import inspect
+        displays = inspect.signature(clipboard.bridge).parameters['displays'].default
+        self.assertIn((':79', 'cage'), displays)
+
+    def test_clipboard_worker_sets_xauthority_for_linux_desktop_79(self):
+        import sys
+        import types
+        # 构造最小桩模块验证 XAUTHORITY 在导入 GTK 并初始化前被设置为 :79 的路径
+        fake_gi = types.ModuleType('gi')
+        fake_gi.require_version = lambda *_args: None
+        fake_repo = types.ModuleType('gi.repository')
+        fake_gdk = types.ModuleType('gi.repository.Gdk')
+        fake_gdk.Display = type('FakeDisplay', (), {'get_default': staticmethod(lambda: None)})
+        fake_gtk = types.ModuleType('gi.repository.Gtk')
+        fake_gtk.init_check = lambda _args: False
+        fake_gdkpixbuf = types.ModuleType('gi.repository.GdkPixbuf')
+        fake_glib = types.ModuleType('gi.repository.GLib')
+        fake_repo.Gdk = fake_gdk
+        fake_repo.Gtk = fake_gtk
+        fake_repo.GdkPixbuf = fake_gdkpixbuf
+        fake_repo.GLib = fake_glib
+        fake_gi.repository = fake_repo
+
+        with patch.dict(sys.modules, {
+            'gi': fake_gi,
+            'gi.repository': fake_repo,
+            'gi.repository.Gdk': fake_gdk,
+            'gi.repository.Gtk': fake_gtk,
+            'gi.repository.GdkPixbuf': fake_gdkpixbuf,
+            'gi.repository.GLib': fake_glib,
+        }), patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('XAUTHORITY', None)
+            clipboard.clipboard_worker(':79', None)
+            self.assertEqual(os.environ.get('DISPLAY'), ':79')
+            self.assertEqual(os.environ.get('XAUTHORITY'), '/run/cage-linux-desktop/Xauthority')
+
+    def test_linux_desktop_instance_bridge_and_namespace_selection(self):
+        instance = 'e' * 24
+        with self.assertRaises(ValueError):
+            clipboard.valid_unit_prefix('other')
+        with self.assertRaises(ValueError):
+            clipboard.desktop_display('../bad', prefix='linux-desktop')
+        with tempfile.TemporaryDirectory() as base:
+            root = Path(base) / ('linux-desktop-' + instance)
+            root.mkdir()
+            (root / 'display').write_text('81\n')
+            (root / 'Xauthority').write_bytes(b'test')
+            self.assertEqual(
+                clipboard.desktop_display(instance, Path(base), prefix='linux-desktop'),
+                (':81', str(root / 'Xauthority')),
+            )
+        with patch.object(clipboard.subprocess, 'run') as run_cmd:
+            run_cmd.return_value.stdout = '789\n'
+            self.assertEqual(clipboard.desktop_pid(instance, prefix='linux-desktop'), 789)
+            self.assertEqual(run_cmd.call_args.args[0][2], 'linux-desktop-' + instance + '.service')
+        with patch.object(clipboard, 'desktop_display', return_value=(':81', '/run/linux-desktop-' + instance + '/Xauthority')) as disp, \
+             patch.object(clipboard, 'enter_desktop_mount_namespace', return_value=789) as enter_mnt, \
+             patch.object(clipboard.os, 'open', return_value=19) as open_ns, \
+             patch.object(clipboard.os, 'close') as close, \
+             patch.object(clipboard, 'bridge') as bridge:
+            clipboard.main(['--linux-desktop', instance])
+            disp.assert_called_once_with(instance, prefix='linux-desktop')
+            enter_mnt.assert_called_once_with(instance, prefix='linux-desktop')
+            open_ns.assert_called_once_with('/proc/789/ns/net', clipboard.os.O_RDONLY)
+            self.assertEqual(bridge.call_args.kwargs['displays'], ((':81', 'cage'),))
+            self.assertEqual(bridge.call_args.kwargs['authorities'], {':81': '/run/linux-desktop-' + instance + '/Xauthority'})
+            close.assert_called_once_with(19)
+
+
 if __name__ == '__main__':
     unittest.main()

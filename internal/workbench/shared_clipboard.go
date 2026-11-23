@@ -66,6 +66,24 @@ type clipboardHello struct {
 	FileRelease bool     `json:"file_release,omitempty"`
 }
 
+func clipboardDesktopFlag(prefix string) string {
+	// 按桌面服务类型区分客机侧命名空间入口参数，默认沿用 --desktop。
+	if prefix == "linux-desktop" {
+		return "--linux-desktop"
+	}
+	return "--desktop"
+}
+
+func clipboardSlotKey(desktopPrefix, desktopID string) string {
+	if desktopID == "" {
+		return ""
+	}
+	if desktopPrefix == "" {
+		return desktopID
+	}
+	return desktopPrefix + ":" + desktopID
+}
+
 // The profile chooses the transport. A guest file selection can never choose
 // an executable, account, remote command or host path.
 func (s *Server) clipboardCommand(ctx context.Context, operation string, selection clipboardFileSelection) (*exec.Cmd, string, error) {
@@ -83,15 +101,17 @@ func (s *Server) clipboardCommand(ctx context.Context, operation string, selecti
 			if !validClaudeID(selection.DesktopID) {
 				return nil, "", errors.New("Desktop 标识无效")
 			}
-			command += " --desktop " + shellescape.Quote(selection.DesktopID)
+			command += " " + clipboardDesktopFlag(selection.DesktopPrefix) + " " + shellescape.Quote(selection.DesktopID)
 		}
 	case "import":
 		session := selection.Session
 		desktopID := selection.DesktopID
+		desktopPrefix := selection.DesktopPrefix
 		if session == "" && desktopID == "" {
 			s.mu.Lock()
 			session = s.clipboardGuestSession
 			desktopID = s.clipboardDesktop
+			desktopPrefix = s.clipboardDesktopPrefix
 			s.mu.Unlock()
 		}
 		command += " --import --session " + shellescape.Quote(session)
@@ -99,7 +119,7 @@ func (s *Server) clipboardCommand(ctx context.Context, operation string, selecti
 			if !validClaudeID(desktopID) {
 				return nil, "", errors.New("Desktop 标识无效")
 			}
-			command += " --desktop " + shellescape.Quote(desktopID)
+			command += " " + clipboardDesktopFlag(desktopPrefix) + " " + shellescape.Quote(desktopID)
 		}
 	case "export":
 		if selection.User != "cage" && selection.User != "cage-browser" {
@@ -110,7 +130,7 @@ func (s *Server) clipboardCommand(ctx context.Context, operation string, selecti
 			if !validClaudeID(selection.DesktopID) {
 				return nil, "", errors.New("Desktop 标识无效")
 			}
-			command += " --desktop " + shellescape.Quote(selection.DesktopID)
+			command += " " + clipboardDesktopFlag(selection.DesktopPrefix) + " " + shellescape.Quote(selection.DesktopID)
 		}
 	default:
 		return nil, "", errors.New("剪贴板操作无效")
@@ -124,11 +144,12 @@ func (s *Server) clipboardCommand(ctx context.Context, operation string, selecti
 }
 
 type clipboardFileSelection struct {
-	DesktopID string
-	Session   string
-	Paths     []string
-	User      string
-	lease     *clipboardFileLease
+	DesktopID     string
+	DesktopPrefix string
+	Session       string
+	Paths         []string
+	User          string
+	lease         *clipboardFileLease
 }
 
 type clipboardFileLease struct {
@@ -139,15 +160,19 @@ type clipboardFileLease struct {
 
 func (s *Server) registerClipboardFiles(paths []string, user string, desktopID ...string) string {
 	desktop := ""
+	desktopPrefix := ""
 	if len(desktopID) > 0 {
 		desktop = desktopID[0]
+	}
+	if len(desktopID) > 1 {
+		desktopPrefix = desktopID[1]
 	}
 	s.mu.Lock()
 	if s.clipboardFiles == nil {
 		s.clipboardFiles = map[string]clipboardFileSelection{}
 	}
 	for id, previous := range s.clipboardFiles {
-		if previous.User == user && previous.DesktopID == desktop && slices.Equal(previous.Paths, paths) {
+		if previous.User == user && previous.DesktopID == desktop && previous.DesktopPrefix == desktopPrefix && slices.Equal(previous.Paths, paths) {
 			s.mu.Unlock()
 			return id
 		}
@@ -163,7 +188,7 @@ func (s *Server) registerClipboardFiles(paths []string, user string, desktopID .
 	if release := s.clipboardRelease; release != nil {
 		lease.release = func() { release(ownedPaths) }
 	}
-	s.clipboardFiles[id] = clipboardFileSelection{DesktopID: desktop, Paths: ownedPaths, User: user, lease: lease}
+	s.clipboardFiles[id] = clipboardFileSelection{DesktopID: desktop, DesktopPrefix: desktopPrefix, Paths: ownedPaths, User: user, lease: lease}
 	s.mu.Unlock()
 	for _, release := range releases {
 		release()
@@ -243,6 +268,10 @@ func (s *Server) clipboardFileSelection(id string) clipboardFileSelection {
 }
 
 func (s *Server) acquireClipboardSlot(parent context.Context, desktopID string) (context.Context, context.CancelFunc, func(), bool) {
+	return s.acquireScopedClipboardSlot(parent, desktopID, "")
+}
+
+func (s *Server) acquireScopedClipboardSlot(parent context.Context, desktopID, desktopPrefix string) (context.Context, context.CancelFunc, func(), bool) {
 	for {
 		s.mu.Lock()
 		if !s.ready || s.closing {
@@ -255,6 +284,7 @@ func (s *Server) acquireClipboardSlot(parent context.Context, desktopID string) 
 			s.clipboardCancel = cancel
 			s.clipboardDone = done
 			s.clipboardDesktop = desktopID
+			s.clipboardDesktopPrefix = desktopPrefix
 			s.mu.Unlock()
 			release := func() {
 				cancel()
@@ -263,6 +293,7 @@ func (s *Server) acquireClipboardSlot(parent context.Context, desktopID string) 
 					s.clipboardCancel = nil
 					s.clipboardDone = nil
 					s.clipboardDesktop = ""
+					s.clipboardDesktopPrefix = ""
 					s.clipboardRelease = nil
 				}
 				s.mu.Unlock()
@@ -273,7 +304,7 @@ func (s *Server) acquireClipboardSlot(parent context.Context, desktopID string) 
 		// Switching between the default workbench clipboard and an isolated
 		// Desktop instance supersedes the outgoing connection without a 409
 		// reconnect delay. Duplicate connections to the same target still fail.
-		if s.clipboardDesktop == desktopID {
+		if clipboardSlotKey(s.clipboardDesktopPrefix, s.clipboardDesktop) == clipboardSlotKey(desktopPrefix, desktopID) {
 			s.mu.Unlock()
 			return nil, nil, nil, false
 		}
@@ -297,18 +328,26 @@ func (s *Server) acquireClipboardSlot(parent context.Context, desktopID string) 
 }
 
 func (s *Server) sharedClipboard(w http.ResponseWriter, r *http.Request) {
-	s.sharedDesktopClipboard(w, r, "")
+	s.sharedScopedDesktopClipboard(w, r, "", "")
 }
 
 func (s *Server) sharedDesktopClipboard(w http.ResponseWriter, r *http.Request, desktopID string) {
-	ctx, cancel, releaseSlot, available := s.acquireClipboardSlot(r.Context(), desktopID)
+	s.sharedScopedDesktopClipboard(w, r, desktopID, "")
+}
+
+func (s *Server) sharedLinuxDesktopClipboard(w http.ResponseWriter, r *http.Request, desktopID string) {
+	s.sharedScopedDesktopClipboard(w, r, desktopID, "linux-desktop")
+}
+
+func (s *Server) sharedScopedDesktopClipboard(w http.ResponseWriter, r *http.Request, desktopID, desktopPrefix string) {
+	ctx, cancel, releaseSlot, available := s.acquireScopedClipboardSlot(r.Context(), desktopID, desktopPrefix)
 	if !available {
 		http.Error(w, "剪贴板连接暂不可用", http.StatusConflict)
 		return
 	}
 	defer releaseSlot()
 	// 以当前后端配套的辅助脚本启动连接，保留 stdin/stdout 传输剪贴板数据。
-	cmd, source, err := s.clipboardCommand(ctx, "stream", clipboardFileSelection{DesktopID: desktopID})
+	cmd, source, err := s.clipboardCommand(ctx, "stream", clipboardFileSelection{DesktopID: desktopID, DesktopPrefix: desktopPrefix})
 	if err != nil {
 		http.Error(w, "剪贴板客机配置无效", 502)
 		return
@@ -388,7 +427,7 @@ func (s *Server) sharedDesktopClipboard(w http.ResponseWriter, r *http.Request, 
 				if payload.Source != source && !(source == "cage" && payload.Source == "cage-browser") {
 					return
 				}
-				payload.Files, _ = json.Marshal(s.registerClipboardFiles(paths, payload.Source, desktopID))
+				payload.Files, _ = json.Marshal(s.registerClipboardFiles(paths, payload.Source, desktopID, desktopPrefix))
 				payload.Source = ""
 			}
 			_ = ws.SetWriteDeadline(time.Now().Add(15 * time.Second))
@@ -419,7 +458,7 @@ func (s *Server) sharedDesktopClipboard(w http.ResponseWriter, r *http.Request, 
 				return
 			}
 			selection := s.clipboardFileSelection(id)
-			if len(selection.Paths) == 0 || selection.DesktopID != desktopID {
+			if len(selection.Paths) == 0 || selection.DesktopID != desktopID || selection.DesktopPrefix != desktopPrefix {
 				return
 			}
 			payload.Files, _ = json.Marshal(selection.Paths)
