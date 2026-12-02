@@ -18,6 +18,8 @@
 
 </div>
 
+> Fork 状态：截至本轮审计，`thedawn3/Claude-Cage` 的默认分支落后上游 18 个提交。本次安全修复未同步这些提交；是否合并上游由 fork 维护者另行评估。
+
 ## 设计理念
 
 1. **Claude 本身是安全的，但它的运行外壳（harness）及相关程序不是**——包括 Claude Code、Claude Desktop，以及浏览器里接触到的邮件、网页与环境信号。
