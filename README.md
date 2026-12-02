@@ -128,6 +128,7 @@ macOS 和已签名 Windows 版本支持通过所选代理更新；Windows 未签
 | 让自己的 Agent 下载、安装、配置和排查 Cage | [Agent 使用指南](https://claude-cage.com/docs/agent/) |
 | 第一次安装、配置代理、打开项目 | [安装与首次启动](https://claude-cage.com/docs/installation/) |
 | 了解 Debian 环境的要求、空间与数据保留 | [Debian 环境](https://claude-cage.com/docs/guest-systems/) |
+| 启用原生 XFCE4 桌面、多实例独立代理隔离与任意应用（扩展分支） | [Linux 完整桌面与多实例](docs/guide/linux-desktop.md) |
 | 安装市场插件、管理主机授权与权限边界 | [插件与插件市场](https://claude-cage.com/docs/plugins/) |
 | 开发 MCP 工具或自定义页面插件并上架 | [插件开发规范](docs/plugins.md) |
 | 浏览与提交社区插件到开放市场 | [cage-plugins 插件市场](https://github.com/Lee-xeo/cage-plugins) |

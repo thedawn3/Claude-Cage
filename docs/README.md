@@ -17,6 +17,7 @@ Cage 为 Claude 及相关程序提供轻量化的本地 Debian 13 隔离环境�
 | 查看快捷键、文件保存、关闭与退出行为 | [日常使用](getting-started.md#日常使用) |
 | 在 Windows 上安装、使用和更新 | [Windows 支持](windows.md) |
 | 在 Linux 上安装、使用和更新 | [Linux 支持](linux.md) |
+| 在 Cage 内启用原生 XFCE4 桌面、多实例强隔离与任意应用管理 | [Linux 完整桌面与多实例](guide/linux-desktop.md) |
 | 升级应用、更新环境工具或卸载 | [升级与卸载](getting-started.md#升级与卸载) |
 | 查看首个内测版本的能力与验收范围 | [0.1.0-alpha.1 发行说明](releases/0.1.0-alpha.1.md) |
 | 排查下载、启动、联网与授权问题 | [常见问题与恢复](troubleshooting.md) |
